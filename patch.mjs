@@ -156,6 +156,8 @@ function buildIpcInjection() {
   return `${IPC_MARKER_START}
     const __agyPath = require('path');
     const __agyFs = require('fs');
+    const __agyOs = require('os');
+    const __agyCp = require('child_process');
     const __resolveLocalTarget = (rawInput) => {
         if (typeof rawInput !== 'string') return null;
         let s = rawInput.trim();
@@ -204,6 +206,62 @@ function buildIpcInjection() {
         electron_1.shell.showItemInFolder(target);
         return { ok: true, path: target };
     });
+    localOnly('path-opener:run-in-terminal', (_event, payload) => {
+        if (!payload || typeof payload.code !== 'string') return { ok: false, error: '无效命令内容' };
+        const code = payload.code.replace(/\\r?\\n/g, '\\r\\n').trim();
+        if (!code) return { ok: false, error: '命令内容为空' };
+        const lang = String(payload.lang || '').toLowerCase();
+        const admin = Boolean(payload.admin);
+        const isCmd = /^(cmd|bat|dos)$/.test(lang);
+        const stamp = Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        try {
+            if (process.platform === 'win32') {
+                if (isCmd) {
+                    const tmpFile = __agyPath.join(__agyOs.tmpdir(), 'agy-run-' + stamp + '.cmd');
+                    const cmdBody = '@echo off\\r\\nchcp 65001 >nul\\r\\n' + code + '\\r\\n';
+                    __agyFs.writeFileSync(tmpFile, cmdBody, 'utf8');
+                    if (admin) {
+                        const psCmd = "Start-Process cmd.exe -Verb RunAs -ArgumentList '/k','\"' + '" + tmpFile.replace(/'/g, "''") + "' + '\"'";
+                        __agyCp.spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
+                            detached: true,
+                            stdio: 'ignore',
+                            windowsHide: true,
+                        }).unref();
+                    } else {
+                        __agyCp.spawn('cmd.exe', ['/c', 'start', '""', 'cmd.exe', '/k', tmpFile], {
+                            detached: true,
+                            stdio: 'ignore',
+                            windowsHide: false,
+                        }).unref();
+                    }
+                    return { ok: true, file: tmpFile, shell: 'cmd', admin };
+                } else {
+                    const tmpFile = __agyPath.join(__agyOs.tmpdir(), 'agy-run-' + stamp + '.ps1');
+                    // PowerShell 5.1 需要 UTF-8 BOM 才能正确识别脚本里的中文
+                    const psBody = '\\uFEFF' + code + '\\r\\n';
+                    __agyFs.writeFileSync(tmpFile, psBody, 'utf8');
+                    if (admin) {
+                        const psCmd = "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit','-ExecutionPolicy','Bypass','-File','" + tmpFile.replace(/'/g, "''") + "'";
+                        __agyCp.spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
+                            detached: true,
+                            stdio: 'ignore',
+                            windowsHide: true,
+                        }).unref();
+                    } else {
+                        __agyCp.spawn('cmd.exe', ['/c', 'start', '""', 'powershell.exe', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', tmpFile], {
+                            detached: true,
+                            stdio: 'ignore',
+                            windowsHide: false,
+                        }).unref();
+                    }
+                    return { ok: true, file: tmpFile, shell: 'powershell', admin };
+                }
+            }
+            return { ok: false, error: '当前仅支持 Windows 系统终端调起' };
+        } catch (err) {
+            return { ok: false, error: String(err && err.message ? err.message : err) };
+        }
+    });
 ${IPC_MARKER_END}
 `;
 }
@@ -239,8 +297,125 @@ function buildPreloadRendererInjection() {
     code[data-agy-local-path="1"]:hover {
       background-color: rgba(59, 130, 246, 0.14) !important;
     }
+    .agy-term-bar {
+      position: absolute;
+      top: 6px;
+      right: 74px;
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s ease;
+    }
+    pre:hover .agy-term-bar,
+    .agy-term-host:hover > .agy-term-bar,
+    .agy-term-bar:focus-within {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .agy-term-btn {
+      appearance: none;
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      background: rgba(30, 41, 59, 0.88);
+      color: #f8fafc;
+      font-size: 11px;
+      line-height: 1.2;
+      padding: 3px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      backdrop-filter: blur(4px);
+    }
+    .agy-term-btn:hover {
+      background: rgba(37, 99, 235, 0.92);
+      border-color: rgba(96, 165, 250, 0.7);
+    }
+    .agy-term-btn.agy-admin:hover {
+      background: rgba(217, 119, 6, 0.92);
+      border-color: rgba(251, 191, 36, 0.75);
+    }
   \`;
   (document.head || document.documentElement).appendChild(style);
+
+  function extractCodeBlockInfo(preEl) {
+    if (!preEl || preEl.tagName !== 'PRE') return null;
+    const codeEl = preEl.querySelector('code') || preEl;
+    const code = (codeEl.innerText || codeEl.textContent || '').trim();
+    if (!code) return null;
+
+    let lang = '';
+    const cls = ((codeEl.className || '') + ' ' + (preEl.className || '')).toLowerCase();
+    const m = cls.match(/language-([a-z0-9_-]+)/);
+    if (m) lang = m[1];
+
+    // 尝试从代码块外层头部标签读取语言名（如 Antigravity 渲染的 powershell 标题）
+    if (!lang && preEl.parentElement) {
+      const headerTextEl = preEl.parentElement.querySelector('span, div');
+      const headerTxt = headerTextEl ? (headerTextEl.textContent || '').trim().toLowerCase() : '';
+      if (/^(powershell|pwsh|ps1|cmd|bat|dos|bash|sh|shell|zsh|console|terminal)$/.test(headerTxt)) {
+        lang = headerTxt;
+      }
+    }
+    return { preEl, code, lang };
+  }
+
+  function isTerminalLang(lang) {
+    return /^(powershell|pwsh|ps1|cmd|bat|dos|bash|sh|shell|zsh|console|terminal)$/.test(String(lang || '').toLowerCase());
+  }
+
+  function ensureTerminalButton(preEl) {
+    if (!preEl || preEl.dataset.agyTermAttached === '1') return;
+    const info = extractCodeBlockInfo(preEl);
+    if (!info || !isTerminalLang(info.lang)) return;
+    preEl.dataset.agyTermAttached = '1';
+
+    const host = preEl.parentElement && getComputedStyle(preEl.parentElement).position !== 'static'
+      ? preEl.parentElement
+      : preEl;
+    if (host === preEl && getComputedStyle(preEl).position === 'static') {
+      preEl.style.position = 'relative';
+    }
+    host.classList.add('agy-term-host');
+
+    const bar = document.createElement('div');
+    bar.className = 'agy-term-bar';
+
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'agy-term-btn';
+    runBtn.textContent = '▶ 运行';
+    runBtn.title = '在系统终端执行此代码（Shift+点击以管理员身份运行）';
+    runBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const latest = extractCodeBlockInfo(preEl);
+      if (latest && typeof native.runInTerminal === 'function') {
+        void native.runInTerminal({ code: latest.code, lang: latest.lang, admin: Boolean(ev.shiftKey) });
+      }
+    });
+
+    const adminBtn = document.createElement('button');
+    adminBtn.type = 'button';
+    adminBtn.className = 'agy-term-btn agy-admin';
+    adminBtn.textContent = '管理员';
+    adminBtn.title = '以管理员身份在系统终端执行（将弹出 UAC 确认）';
+    adminBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const latest = extractCodeBlockInfo(preEl);
+      if (latest && typeof native.runInTerminal === 'function') {
+        void native.runInTerminal({ code: latest.code, lang: latest.lang, admin: true });
+      }
+    });
+
+    bar.appendChild(runBtn);
+    bar.appendChild(adminBtn);
+    host.appendChild(bar);
+  }
 
   const statCache = new Map();
   async function checkPath(raw) {
@@ -312,6 +487,13 @@ function buildPreloadRendererInjection() {
   }
 
   document.addEventListener('pointerenter', (e) => {
+    const pathNodes = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+    for (const node of pathNodes) {
+      if (node && node.nodeType === 1 && node.tagName === 'PRE') {
+        ensureTerminalButton(node);
+        break;
+      }
+    }
     const target = findTargetFromEvent(e);
     if (!target || target.kind !== 'code-path') return;
     if (target.el.dataset.agyLocalChecked === '1') return;
@@ -403,8 +585,38 @@ function buildPreloadRendererInjection() {
       return;
     }
 
-    // 空白位置屏蔽默认“复制”右键菜单：保留输入框内与有划选文本时的右键菜单
+    // 代码块右键菜单：在系统终端执行 / 以管理员身份执行 / 复制代码
     const el = e.target && e.target.nodeType === 1 ? e.target : null;
+    const preEl = el ? el.closest('pre') : null;
+    if (preEl && typeof native.runInTerminal === 'function') {
+      const info = extractCodeBlockInfo(preEl);
+      if (info) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        const selText = (window.getSelection && window.getSelection().toString()) || '';
+        const items = [
+          { id: 'run', label: '▶ 在系统终端执行' },
+          { id: 'run-admin', label: '🛡️ 以管理员身份在终端执行' },
+          { type: 'separator' },
+          { id: 'copy-code', label: selText ? '复制选中内容' : '复制整段代码' },
+        ];
+        void native.showContextMenu(items).then(async (picked) => {
+          if (picked === 'run') {
+            await native.runInTerminal({ code: info.code, lang: info.lang, admin: false });
+          } else if (picked === 'run-admin') {
+            await native.runInTerminal({ code: info.code, lang: info.lang, admin: true });
+          } else if (picked === 'copy-code') {
+            try {
+              await navigator.clipboard.writeText(selText || info.code);
+            } catch {}
+          }
+        });
+        return;
+      }
+    }
+
+    // 空白位置屏蔽默认“复制”右键菜单：保留输入框内与有划选文本时的右键菜单
     const isEditable = el && (el.closest('input, textarea, [contenteditable="true"]') || el.isContentEditable);
     const hasSelection = !!(window.getSelection && window.getSelection().toString().trim().length > 0);
     if (!isEditable && !hasSelection) {
@@ -454,6 +666,16 @@ function patchPreload(raw) {
       '    revealLocalPath: (p) => electron_1.ipcRenderer.invoke(\'path-opener:reveal\', p),',
     ].join('\n');
     text = text.slice(0, idx) + extraApi + text.slice(idx + apiAnchor.length);
+  }
+  if (!text.includes('runInTerminal:')) {
+    const runAnchor = '    revealLocalPath: (p) => electron_1.ipcRenderer.invoke(\'path-opener:reveal\', p),';
+    const rIdx = text.indexOf(runAnchor);
+    if (rIdx !== -1) {
+      text =
+        text.slice(0, rIdx + runAnchor.length) +
+        '\n    runInTerminal: (payload) => electron_1.ipcRenderer.invoke(\'path-opener:run-in-terminal\', payload),' +
+        text.slice(rIdx + runAnchor.length);
+    }
   }
   return text + '\n' + buildPreloadRendererInjection();
 }
