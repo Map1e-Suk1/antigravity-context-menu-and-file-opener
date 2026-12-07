@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import readline from 'node:readline';
 import { execSync } from 'node:child_process';
 
 const DEFAULT_ASAR = path.join(
@@ -695,7 +696,67 @@ function resolveAsarPath(argv) {
   return DEFAULT_ASAR;
 }
 
-function main() {
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isAntigravityRunning() {
+  try {
+    const out = execSync('tasklist /FI "IMAGENAME eq Antigravity.exe" /NH', { encoding: 'utf8' });
+    return /Antigravity\.exe/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
+function waitEnter(promptText) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(promptText, () => {
+      rl.close();
+      resolve();
+    });
+  });
+}
+
+async function ensureAntigravityClosed(args) {
+  if (!isAntigravityRunning()) return;
+  if (args.has('--interactive') && !args.has('--kill')) {
+    console.log('\n[提示] 检测到 Antigravity.exe 仍在运行（可能在托盘或后台残留）。');
+    await waitEnter('请先保存工作后按 Enter 自动结束 Antigravity 进程并继续（直接关闭窗口可取消）...');
+  } else if (!args.has('--kill')) {
+    throw new Error('检测到 Antigravity.exe 正在运行，请先完全退出 Antigravity 后再执行补丁（或附加 --kill 参数自动结束）！');
+  }
+  console.log('正在结束 Antigravity.exe 进程树...');
+  try {
+    execSync('taskkill /F /T /IM Antigravity.exe', { stdio: 'ignore' });
+  } catch {}
+  for (let i = 0; i < 15; i++) {
+    if (!isAntigravityRunning()) break;
+    sleepMs(400);
+  }
+  sleepMs(600);
+}
+
+function replaceFileWithRetry(tmpPath, targetPath) {
+  let lastErr;
+  for (let i = 0; i < 10; i++) {
+    try {
+      fs.renameSync(tmpPath, targetPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
+        sleepMs(500);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function main() {
   const argv = process.argv.slice(2);
   const args = new Set(argv);
   const asarPath = resolveAsarPath(argv);
@@ -708,6 +769,7 @@ function main() {
     if (!fs.existsSync(backupPath)) {
       throw new Error(`未找到备份文件: ${backupPath}`);
     }
+    await ensureAntigravityClosed(args);
     fs.copyFileSync(backupPath, asarPath);
     console.log('已成功从备份还原 app.asar');
     return;
@@ -743,21 +805,7 @@ function main() {
     return;
   }
 
-  // 检查 Antigravity 进程是否在运行
-  try {
-    const out = execSync('tasklist /FI "IMAGENAME eq Antigravity.exe" /NH', { encoding: 'utf8' });
-    if (/Antigravity\.exe/i.test(out)) {
-      if (args.has('--kill')) {
-        console.log('检测到 Antigravity.exe 仍在运行，正在自动结束进程...');
-        execSync('taskkill /F /IM Antigravity.exe', { stdio: 'ignore' });
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
-      } else {
-        throw new Error('检测到 Antigravity.exe 正在运行，请先完全退出 Antigravity 后再执行补丁（或附加 --kill 参数自动结束）！');
-      }
-    }
-  } catch (err) {
-    if (err.message.includes('检测到 Antigravity.exe')) throw err;
-  }
+  await ensureAntigravityClosed(args);
 
   if (!fs.existsSync(backupPath)) {
     fs.copyFileSync(asarPath, backupPath);
@@ -766,8 +814,11 @@ function main() {
 
   const tmpOut = `${asarPath}.path-opener.tmp`;
   rebuildAsar(asarPath, tmpOut, replacements);
-  fs.renameSync(tmpOut, asarPath);
+  replaceFileWithRetry(tmpOut, asarPath);
   console.log('补丁已成功写入 app.asar！现在可以重新启动 Antigravity。');
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
