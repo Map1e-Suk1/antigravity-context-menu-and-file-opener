@@ -208,6 +208,135 @@ function buildIpcInjection() {
         electron_1.shell.showItemInFolder(target);
         return { ok: true, path: target };
     });
+    localOnly('path-opener:open-external', async (_event, rawUrl) => {
+        if (typeof rawUrl !== 'string') return { ok: false, error: '无效链接' };
+        try {
+            const u = new URL(rawUrl.trim());
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+                return { ok: false, error: '仅支持 http/https 链接' };
+            }
+            await electron_1.shell.openExternal(u.toString());
+            return { ok: true, url: u.toString() };
+        } catch (err) {
+            return { ok: false, error: String(err && err.message ? err.message : err) };
+        }
+    });
+    const __agyExtAppCache = new Map();
+    const __resolveDefaultAppInfo = (ext) => {
+        if (process.platform !== 'win32' || !ext) return { appName: '', exePath: '' };
+        const dotExt = ext.startsWith('.') ? ext.toLowerCase() : '.' + ext.toLowerCase();
+        if (__agyExtAppCache.has(dotExt)) return __agyExtAppCache.get(dotExt);
+        const queryReg = (args) => {
+            try {
+                return __agyCp.execFileSync('reg.exe', args, {
+                    encoding: 'utf8',
+                    windowsHide: true,
+                    timeout: 800,
+                    stdio: ['ignore', 'pipe', 'ignore'],
+                });
+            } catch {
+                return '';
+            }
+        };
+        let progId = '';
+        const uc = queryReg([
+            'query',
+            'HKCU\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\FileExts\\\\' + dotExt + '\\\\UserChoice',
+            '/v',
+            'ProgId',
+        ]);
+        const mUc = uc.match(/ProgId\\s+REG_\\w+\\s+(.+)/i);
+        if (mUc) progId = mUc[1].trim();
+        if (!progId) {
+            const extDef = queryReg(['query', 'HKCR\\\\' + dotExt, '/ve']);
+            const mDef = extDef.match(/REG_\\w+\\s+(.+)/i);
+            if (mDef) progId = mDef[1].trim();
+        }
+        let appName = '';
+        let exePath = '';
+        if (progId && !/^\\(.*\\)$/.test(progId)) {
+            const cmdOut = queryReg(['query', 'HKCR\\\\' + progId + '\\\\shell\\\\open\\\\command', '/ve']);
+            const mCmd = cmdOut.match(/REG_(?:EXPAND_)?SZ\\s+(.+)/i);
+            if (mCmd) {
+                const rawCmd = mCmd[1].trim();
+                const mExe = rawCmd.match(/^"([^"]+)"|^([^\\s]+)/);
+                if (mExe) {
+                    const candidateExe = (mExe[1] || mExe[2]).replace(/%([A-Za-z0-9_]+)%/g, (m, n) => process.env[n] || m);
+                    const exeBase = __agyPath.basename(candidateExe).replace(/\\.exe$/i, '');
+                    if (exeBase && !/^\\(.*\\)$/.test(exeBase) && !/^(rundll32|cmd|conhost)$/i.test(exeBase)) {
+                        if (__agyFs.existsSync(candidateExe)) {
+                            exePath = candidateExe;
+                        }
+                        const friendlyMap = {
+                            winword: 'Word',
+                            excel: 'Excel',
+                            powerpnt: 'PowerPoint',
+                            wps: 'WPS',
+                            et: 'WPS 表格',
+                            wpp: 'WPS 演示',
+                            code: 'VS Code',
+                            cursor: 'Cursor',
+                            antigravity: 'Antigravity',
+                            notepad: '记事本',
+                            'notepad++': 'Notepad++',
+                            msedge: 'Edge',
+                            chrome: 'Chrome',
+                            firefox: 'Firefox',
+                            acrord32: 'Acrobat',
+                            acrobat: 'Acrobat',
+                            explorer: '资源管理器',
+                            wt: 'Windows 终端',
+                            mspaint: '画图',
+                            photosapp: '照片',
+                        };
+                        appName = friendlyMap[exeBase.toLowerCase()] || exeBase;
+                    }
+                }
+            }
+        }
+        const info = { appName, exePath };
+        __agyExtAppCache.set(dotExt, info);
+        return info;
+    };
+    localOnly('path-opener:file-meta', async (_event, rawPath) => {
+        const target = __resolveLocalTarget(rawPath);
+        if (!target || !__agyFs.existsSync(target)) return { ok: false };
+        let isDirectory = false;
+        try {
+            isDirectory = __agyFs.statSync(target).isDirectory();
+        } catch {}
+        const appInfo = isDirectory ? { appName: '', exePath: '' } : __resolveDefaultAppInfo(__agyPath.extname(target));
+        let iconDataUrl = '';
+        const iconSource = !isDirectory && appInfo.exePath ? appInfo.exePath : target;
+        try {
+            const img = await electron_1.app.getFileIcon(iconSource, { size: 'small' });
+            if (img && !img.isEmpty()) iconDataUrl = img.toDataURL();
+        } catch {}
+        return { ok: true, path: target, isDirectory, iconDataUrl, appName: appInfo.appName };
+    });
+    localOnly('path-opener:save-as', async (event, rawPath) => {
+        const target = __resolveLocalTarget(rawPath);
+        if (!target || !__agyFs.existsSync(target)) return { ok: false, error: '文件不存在' };
+        try {
+            const st = __agyFs.statSync(target);
+            if (!st.isFile()) return { ok: false, error: '仅支持另存文件' };
+            const win = electron_1.BrowserWindow.fromWebContents(event.sender) || undefined;
+            const ext = __agyPath.extname(target).replace(/^\\./, '');
+            const filters = ext
+                ? [{ name: ext.toUpperCase() + ' 文件', extensions: [ext] }, { name: '所有文件', extensions: ['*'] }]
+                : [{ name: '所有文件', extensions: ['*'] }];
+            const res = await electron_1.dialog.showSaveDialog(win, {
+                title: '另存为',
+                defaultPath: __agyPath.basename(target),
+                filters,
+            });
+            if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+            __agyFs.copyFileSync(target, res.filePath);
+            return { ok: true, savedPath: res.filePath };
+        } catch (err) {
+            return { ok: false, error: String(err && err.message ? err.message : err) };
+        }
+    });
     localOnly('path-opener:run-in-terminal', (_event, payload) => {
         if (!payload || typeof payload.code !== 'string') return { ok: false, error: '无效命令内容' };
         const code = payload.code.replace(/\\r?\\n/g, '\\r\\n').trim();
@@ -347,6 +476,92 @@ function __agyPathOpenerClient() {
     '  background: rgba(217, 119, 6, 0.92);',
     '  border-color: rgba(251, 191, 36, 0.78);',
     '  color: #ffffff;',
+    '}',
+    '.agy-ctx-menu {',
+    '  position: fixed;',
+    '  z-index: 2147483646;',
+    '  min-width: 176px;',
+    '  max-width: 280px;',
+    '  padding: 6px;',
+    '  border-radius: 14px;',
+    '  background: #ffffff;',
+    '  color: #1f2329;',
+    '  border: 1px solid rgba(0, 0, 0, 0.07);',
+    '  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.13), 0 2px 6px rgba(0, 0, 0, 0.06);',
+    '  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;',
+    '  font-size: 13.5px;',
+    '  user-select: none;',
+    '  -webkit-user-select: none;',
+    '  animation: agyCtxFadeIn 0.1s ease-out;',
+    '}',
+    '.agy-ctx-menu.agy-ctx-dark {',
+    '  background: #25262b;',
+    '  color: #e5e7eb;',
+    '  border-color: rgba(255, 255, 255, 0.1);',
+    '  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28);',
+    '}',
+    '@keyframes agyCtxFadeIn {',
+    '  from { opacity: 0; transform: scale(0.97); }',
+    '  to { opacity: 1; transform: scale(1); }',
+    '}',
+    '.agy-ctx-item {',
+    '  display: flex;',
+    '  align-items: center;',
+    '  gap: 10px;',
+    '  width: 100%;',
+    '  box-sizing: border-box;',
+    '  height: 36px;',
+    '  padding: 0 12px;',
+    '  border: none;',
+    '  border-radius: 9px;',
+    '  background: transparent;',
+    '  color: inherit;',
+    '  font: inherit;',
+    '  text-align: left;',
+    '  cursor: pointer;',
+    '  transition: background-color 0.12s ease;',
+    '}',
+    '.agy-ctx-item:hover {',
+    '  background: rgba(0, 0, 0, 0.06);',
+    '}',
+    '.agy-ctx-menu.agy-ctx-dark .agy-ctx-item:hover {',
+    '  background: rgba(255, 255, 255, 0.1);',
+    '}',
+    '.agy-ctx-icon {',
+    '  width: 18px;',
+    '  height: 18px;',
+    '  display: inline-flex;',
+    '  align-items: center;',
+    '  justify-content: center;',
+    '  flex-shrink: 0;',
+    '  color: #374151;',
+    '}',
+    '.agy-ctx-menu.agy-ctx-dark .agy-ctx-icon {',
+    '  color: #cbd5e1;',
+    '}',
+    '.agy-ctx-icon img {',
+    '  width: 16px;',
+    '  height: 16px;',
+    '  object-fit: contain;',
+    '  display: block;',
+    '}',
+    '.agy-ctx-icon svg {',
+    '  width: 16px;',
+    '  height: 16px;',
+    '  display: block;',
+    '}',
+    '.agy-ctx-label {',
+    '  overflow: hidden;',
+    '  text-overflow: ellipsis;',
+    '  white-space: nowrap;',
+    '}',
+    '.agy-ctx-sep {',
+    '  height: 1px;',
+    '  margin: 4px 8px;',
+    '  background: rgba(0, 0, 0, 0.07);',
+    '}',
+    '.agy-ctx-menu.agy-ctx-dark .agy-ctx-sep {',
+    '  background: rgba(255, 255, 255, 0.1);',
     '}',
   ].join('\n');
   (document.head || document.documentElement).appendChild(style);
@@ -693,6 +908,37 @@ function __agyPathOpenerClient() {
     return null;
   }
 
+  function looksLikeWebUrl(txt) {
+    if (!txt) return false;
+    const s = txt.trim();
+    if (s.length < 8 || s.length > 2048 || /[\s\r\n]/.test(s)) return false;
+    return /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(s);
+  }
+
+  function extractWebUrlFromElement(node) {
+    if (!node || node.nodeType !== 1) return null;
+    if (typeof node.getAttribute === 'function') {
+      for (const attr of ['href', 'data-href', 'data-url', 'title']) {
+        const val = (node.getAttribute(attr) || '').trim();
+        if (looksLikeWebUrl(val)) return val;
+      }
+    }
+    for (const k of Object.keys(node)) {
+      if (k.startsWith('__reactProps$')) {
+        const props = node[k];
+        if (props && typeof props === 'object') {
+          for (const pk of ['href', 'url', 'uri']) {
+            const pv = props[pk];
+            if (typeof pv === 'string' && looksLikeWebUrl(pv)) {
+              return pv.trim();
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   function findTargetFromEvent(e) {
     const pathNodes = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
     for (const node of pathNodes) {
@@ -702,10 +948,17 @@ function __agyPathOpenerClient() {
         if (looksLikeLocalPath(text)) {
           return { kind: 'code-path', raw: text, el: node };
         }
+        if (looksLikeWebUrl(text)) {
+          return { kind: 'code-url', raw: text, el: node };
+        }
       }
       const chipPath = extractPathFromElement(node);
       if (chipPath) {
         return { kind: 'file-link', raw: chipPath, el: node };
+      }
+      const webUrl = extractWebUrlFromElement(node);
+      if (webUrl) {
+        return { kind: 'web-link', raw: webUrl, el: node };
       }
     }
     return null;
@@ -740,7 +993,131 @@ function __agyPathOpenerClient() {
     { capture: true, passive: true }
   );
 
+  let activeMenuEl = null;
+  let activeMenuCleanup = null;
+
+  function closeCustomContextMenu() {
+    if (activeMenuCleanup) {
+      try {
+        activeMenuCleanup();
+      } catch {}
+      activeMenuCleanup = null;
+    }
+    if (activeMenuEl && activeMenuEl.parentNode) {
+      activeMenuEl.parentNode.removeChild(activeMenuEl);
+    }
+    activeMenuEl = null;
+  }
+
+  function isDarkTheme() {
+    try {
+      const bg = getComputedStyle(document.body || document.documentElement).backgroundColor || '';
+      const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (m) {
+        const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+        return lum < 128;
+      }
+    } catch {}
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+
+  const ICONS = {
+    sidebar:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
+    folder:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4l2 2.5h7A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></svg>',
+    openExt:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14L20 4"/><path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/></svg>',
+    copy:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    save:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>',
+    play:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+    shield:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-4z"/></svg>',
+  };
+
+  function showCustomContextMenu(clientX, clientY, items) {
+    closeCustomContextMenu();
+    const menu = document.createElement('div');
+    menu.className = 'agy-ctx-menu' + (isDarkTheme() ? ' agy-ctx-dark' : '');
+
+    for (const item of items) {
+      if (item.type === 'separator') {
+        const sep = document.createElement('div');
+        sep.className = 'agy-ctx-sep';
+        menu.appendChild(sep);
+        continue;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agy-ctx-item';
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'agy-ctx-icon';
+      if (item.iconDataUrl) {
+        const img = document.createElement('img');
+        img.src = item.iconDataUrl;
+        img.alt = '';
+        iconWrap.appendChild(img);
+      } else if (item.icon && ICONS[item.icon]) {
+        iconWrap.innerHTML = ICONS[item.icon];
+      }
+
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'agy-ctx-label';
+      labelSpan.textContent = item.label;
+
+      btn.appendChild(iconWrap);
+      btn.appendChild(labelSpan);
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeCustomContextMenu();
+        if (typeof item.onClick === 'function') {
+          void item.onClick();
+        }
+      });
+      menu.appendChild(btn);
+    }
+
+    document.body.appendChild(menu);
+    activeMenuEl = menu;
+
+    const rect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+
+    const onDown = (ev) => {
+      if (!menu.contains(ev.target)) closeCustomContextMenu();
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') closeCustomContextMenu();
+    };
+    const onScrollOrBlur = () => closeCustomContextMenu();
+
+    setTimeout(() => {
+      window.addEventListener('mousedown', onDown, true);
+      window.addEventListener('contextmenu', onDown, true);
+      window.addEventListener('keydown', onKey, true);
+      window.addEventListener('wheel', onScrollOrBlur, true);
+      window.addEventListener('blur', onScrollOrBlur);
+    }, 0);
+
+    activeMenuCleanup = () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('contextmenu', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('wheel', onScrollOrBlur, true);
+      window.removeEventListener('blur', onScrollOrBlur);
+    };
+  }
+
   let swallowNextClick = false;
+  let bypassNextClick = false;
 
   document.addEventListener(
     'mousedown',
@@ -752,6 +1129,12 @@ function __agyPathOpenerClient() {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
+      if (target.kind === 'web-link' || target.kind === 'code-url') {
+        if (typeof native.openExternalUrl === 'function') {
+          void native.openExternalUrl(target.raw);
+        }
+        return;
+      }
       void checkPath(target.raw).then((st) => {
         if (st && st.exists) {
           void native.openLocalPath(st.path);
@@ -764,6 +1147,10 @@ function __agyPathOpenerClient() {
   document.addEventListener(
     'click',
     (e) => {
+      if (bypassNextClick) {
+        bypassNextClick = false;
+        return;
+      }
       if (swallowNextClick) {
         swallowNextClick = false;
         e.preventDefault();
@@ -801,30 +1188,115 @@ function __agyPathOpenerClient() {
   document.addEventListener(
     'contextmenu',
     (e) => {
+      const menuX = e.clientX;
+      const menuY = e.clientY;
       const target = findTargetFromEvent(e);
       if (target) {
+        if (target.kind === 'web-link' || target.kind === 'code-url') {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          const items = [
+            {
+              label: '外部浏览器打开',
+              icon: 'openExt',
+              onClick: () => {
+                if (typeof native.openExternalUrl === 'function') {
+                  return native.openExternalUrl(target.raw);
+                }
+                window.open(target.raw, '_blank', 'noopener,noreferrer');
+              },
+            },
+            {
+              label: '复制链接地址',
+              icon: 'copy',
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(target.raw);
+                } catch {}
+              },
+            },
+          ];
+          showCustomContextMenu(menuX, menuY, items);
+          return;
+        }
+
         // 同步阶段立即阻止默认菜单，防止 await 期间原生右键菜单提前弹出
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
         void checkPath(target.raw).then(async (st) => {
           if (!st || !st.exists) return;
-          const items = [
-            { id: 'open', label: st.isDirectory ? '打开文件夹' : '用默认程序打开文件' },
-            { id: 'reveal', label: '在资源管理器中定位' },
-            { type: 'separator' },
-            { id: 'copy', label: '复制完整路径' },
-          ];
-          const picked = await native.showContextMenu(items);
-          if (picked === 'open') {
-            await native.openLocalPath(st.path);
-          } else if (picked === 'reveal') {
-            await native.revealLocalPath(st.path);
-          } else if (picked === 'copy') {
+          let meta = null;
+          if (typeof native.getFileMeta === 'function') {
             try {
-              await navigator.clipboard.writeText(st.path);
+              meta = await native.getFileMeta(st.path);
             } catch {}
           }
+          const items = [];
+          if (target.kind === 'file-link' && !st.isDirectory) {
+            items.push({
+              label: '在侧边栏打开',
+              icon: 'sidebar',
+              onClick: () => {
+                bypassNextClick = true;
+                if (target.el && typeof target.el.click === 'function') {
+                  target.el.click();
+                }
+              },
+            });
+          }
+          if (st.isDirectory) {
+            items.push({
+              label: '打开文件夹',
+              icon: 'folder',
+              onClick: () => native.openLocalPath(st.path),
+            });
+            items.push({
+              label: '在文件夹显示',
+              icon: 'openExt',
+              onClick: () => native.revealLocalPath(st.path),
+            });
+            items.push({
+              label: '复制文件夹路径',
+              icon: 'copy',
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(st.path);
+                } catch {}
+              },
+            });
+          } else {
+            items.push({
+              label: '在文件夹显示',
+              icon: 'folder',
+              onClick: () => native.revealLocalPath(st.path),
+            });
+            const appName = meta && meta.appName ? meta.appName : '';
+            items.push({
+              label: appName ? '用 ' + appName + ' 打开' : '用默认程序打开',
+              icon: 'openExt',
+              iconDataUrl: meta && meta.iconDataUrl ? meta.iconDataUrl : '',
+              onClick: () => native.openLocalPath(st.path),
+            });
+            items.push({
+              label: '复制文件路径',
+              icon: 'copy',
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(st.path);
+                } catch {}
+              },
+            });
+            if (typeof native.saveLocalPathAs === 'function') {
+              items.push({
+                label: '另存为...',
+                icon: 'save',
+                onClick: () => native.saveLocalPathAs(st.path),
+              });
+            }
+          }
+          showCustomContextMenu(menuX, menuY, items);
         });
         return;
       }
@@ -840,22 +1312,28 @@ function __agyPathOpenerClient() {
           e.stopImmediatePropagation();
           const selText = (window.getSelection && window.getSelection().toString()) || '';
           const items = [
-            { id: 'run', label: '▶ 在系统终端执行' },
-            { id: 'run-admin', label: '🛡️ 以管理员身份在终端执行' },
+            {
+              label: '在系统终端执行',
+              icon: 'play',
+              onClick: () => native.runInTerminal({ code: info.code, lang: info.lang, admin: false }),
+            },
+            {
+              label: '以管理员身份执行',
+              icon: 'shield',
+              onClick: () => native.runInTerminal({ code: info.code, lang: info.lang, admin: true }),
+            },
             { type: 'separator' },
-            { id: 'copy-code', label: selText ? '复制选中内容' : '复制整段代码' },
+            {
+              label: selText ? '复制选中内容' : '复制整段代码',
+              icon: 'copy',
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(selText || info.code);
+                } catch {}
+              },
+            },
           ];
-          void native.showContextMenu(items).then(async (picked) => {
-            if (picked === 'run') {
-              await native.runInTerminal({ code: info.code, lang: info.lang, admin: false });
-            } else if (picked === 'run-admin') {
-              await native.runInTerminal({ code: info.code, lang: info.lang, admin: true });
-            } else if (picked === 'copy-code') {
-              try {
-                await navigator.clipboard.writeText(selText || info.code);
-              } catch {}
-            }
-          });
+          showCustomContextMenu(menuX, menuY, items);
           return;
         }
       }
@@ -932,6 +1410,27 @@ function patchPreload(raw) {
         text.slice(0, rIdx + runAnchor.length) +
         '\n    runInTerminal: (payload) => electron_1.ipcRenderer.invoke(\'path-opener:run-in-terminal\', payload),' +
         text.slice(rIdx + runAnchor.length);
+    }
+  }
+  if (!text.includes('saveLocalPathAs:')) {
+    const metaAnchor = '    runInTerminal: (payload) => electron_1.ipcRenderer.invoke(\'path-opener:run-in-terminal\', payload),';
+    const mIdx = text.indexOf(metaAnchor);
+    if (mIdx !== -1) {
+      text =
+        text.slice(0, mIdx + metaAnchor.length) +
+        '\n    getFileMeta: (p) => electron_1.ipcRenderer.invoke(\'path-opener:file-meta\', p),' +
+        '\n    saveLocalPathAs: (p) => electron_1.ipcRenderer.invoke(\'path-opener:save-as\', p),' +
+        text.slice(mIdx + metaAnchor.length);
+    }
+  }
+  if (!text.includes('openExternalUrl:')) {
+    const extAnchor = '    saveLocalPathAs: (p) => electron_1.ipcRenderer.invoke(\'path-opener:save-as\', p),';
+    const eIdx = text.indexOf(extAnchor);
+    if (eIdx !== -1) {
+      text =
+        text.slice(0, eIdx + extAnchor.length) +
+        '\n    openExternalUrl: (u) => electron_1.ipcRenderer.invoke(\'path-opener:open-external\', u),' +
+        text.slice(eIdx + extAnchor.length);
     }
   }
   return text + '\n' + buildPreloadRendererInjection();
