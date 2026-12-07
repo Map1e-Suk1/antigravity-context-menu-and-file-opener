@@ -702,8 +702,8 @@ function sleepMs(ms) {
 
 function isAntigravityRunning() {
   try {
-    const out = execSync('tasklist /FI "IMAGENAME eq Antigravity.exe" /NH', { encoding: 'utf8' });
-    return /Antigravity\.exe/i.test(out);
+    const out = execSync('tasklist /NH', { encoding: 'utf8' });
+    return /^(?:Antigravity|language_server)\.exe\b/im.test(out);
   } catch {
     return false;
   }
@@ -722,15 +722,17 @@ function waitEnter(promptText) {
 async function ensureAntigravityClosed(args) {
   if (!isAntigravityRunning()) return;
   if (args.has('--interactive') && !args.has('--kill')) {
-    console.log('\n[提示] 检测到 Antigravity.exe 仍在运行（可能在托盘或后台残留）。');
-    await waitEnter('请先保存工作后按 Enter 自动结束 Antigravity 进程并继续（直接关闭窗口可取消）...');
+    console.log('\n[提示] 检测到 Antigravity 相关进程（Antigravity.exe / language_server.exe）仍在运行。');
+    await waitEnter('请先保存工作后按 Enter 自动结束相关进程并继续（直接关闭窗口可取消）...');
   } else if (!args.has('--kill')) {
-    throw new Error('检测到 Antigravity.exe 正在运行，请先完全退出 Antigravity 后再执行补丁（或附加 --kill 参数自动结束）！');
+    throw new Error('检测到 Antigravity 相关进程仍在运行，请先完全退出后再执行补丁（或附加 --kill 参数自动结束）！');
   }
-  console.log('正在结束 Antigravity.exe 进程树...');
-  try {
-    execSync('taskkill /F /T /IM Antigravity.exe', { stdio: 'ignore' });
-  } catch {}
+  console.log('正在结束 Antigravity 相关进程树...');
+  for (const img of ['Antigravity.exe', 'language_server.exe']) {
+    try {
+      execSync(`taskkill /F /T /IM ${img}`, { stdio: 'ignore' });
+    } catch {}
+  }
   for (let i = 0; i < 15; i++) {
     if (!isAntigravityRunning()) break;
     sleepMs(400);
@@ -753,7 +755,17 @@ function replaceFileWithRetry(tmpPath, targetPath) {
       throw err;
     }
   }
-  throw lastErr;
+  // renameSync 被安全软件或目录锁拦截时，尝试原地覆盖写入
+  try {
+    fs.copyFileSync(tmpPath, targetPath);
+    try { fs.unlinkSync(tmpPath); } catch {}
+    return;
+  } catch (copyErr) {
+    lastErr = copyErr;
+  }
+  throw new Error(
+    `无法写入 ${targetPath}（${lastErr?.code || 'EPERM'}）。请打开任务管理器确认所有 Antigravity / language_server 进程均已结束，或暂时放行杀毒软件拦截后重试。`
+  );
 }
 
 async function main() {
