@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { execSync } from 'node:child_process';
 
 const DEFAULT_ASAR = path.join(
@@ -221,11 +222,12 @@ function buildIpcInjection() {
                     const cmdBody = '@echo off\\r\\nchcp 65001 >nul\\r\\n' + code + '\\r\\n';
                     __agyFs.writeFileSync(tmpFile, cmdBody, 'utf8');
                     if (admin) {
-                        const psCmd = "Start-Process cmd.exe -Verb RunAs -ArgumentList '/k','\"' + '" + tmpFile.replace(/'/g, "''") + "' + '\"'";
+                        const psCmd = "Start-Process cmd.exe -Verb RunAs -ArgumentList '/k', $env:AGY_RUN_FILE";
                         __agyCp.spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
                             detached: true,
                             stdio: 'ignore',
                             windowsHide: true,
+                            env: Object.assign({}, process.env, { AGY_RUN_FILE: tmpFile }),
                         }).unref();
                     } else {
                         __agyCp.spawn('cmd.exe', ['/c', 'start', '""', 'cmd.exe', '/k', tmpFile], {
@@ -241,11 +243,12 @@ function buildIpcInjection() {
                     const psBody = '\\uFEFF' + code + '\\r\\n';
                     __agyFs.writeFileSync(tmpFile, psBody, 'utf8');
                     if (admin) {
-                        const psCmd = "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit','-ExecutionPolicy','Bypass','-File','" + tmpFile.replace(/'/g, "''") + "'";
+                        const psCmd = "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit','-ExecutionPolicy','Bypass','-File', $env:AGY_RUN_FILE";
                         __agyCp.spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
                             detached: true,
                             stdio: 'ignore',
                             windowsHide: true,
+                            env: Object.assign({}, process.env, { AGY_RUN_FILE: tmpFile }),
                         }).unref();
                     } else {
                         __agyCp.spawn('cmd.exe', ['/c', 'start', '""', 'powershell.exe', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', tmpFile], {
@@ -716,6 +719,10 @@ function main() {
 
   const ipcPatched = patchIpcHandlers(ipcOrig);
   const preloadPatched = patchPreload(preloadOrig);
+
+  // 打包前先用 V8 编译校验两份脚本语法，杜绝 SyntaxError
+  new vm.Script(ipcPatched, { filename: 'dist/ipcHandlers.js' });
+  new vm.Script(preloadPatched, { filename: 'dist/preload.js' });
 
   const replacements = new Map([
     ['dist/ipcHandlers.js', Buffer.from(ipcPatched, 'utf8')],
