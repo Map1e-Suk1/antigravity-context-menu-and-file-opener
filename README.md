@@ -20,9 +20,9 @@
    - 划选文字后的右键「复制」与输入框内的右键编辑菜单正常保留。
 
 4. **代码块一键调用系统终端执行**
-   - 鼠标悬停在命令行代码块（`powershell` / `pwsh` / `cmd` / `bat` / `bash` / `sh` 等）右上角时，自动显示 **「▶ 运行」** 与 **「管理员」** 快捷按钮；
+   - 在命令行代码块（`powershell` / `pwsh` / `cmd` / `bat` / `batch` / `bash` / `sh` 等）头部工具栏内直接嵌入 **「▶ 运行」** 与 **「管理员」** 快捷按钮，与原生按钮同一排显示；
    - 右键任意代码块也可选择 **「▶ 在系统终端执行」**、**「🛡️ 以管理员身份在终端执行」** 或复制代码；
-   - 自动将命令写入临时脚本（PowerShell 使用 UTF-8 BOM，CMD 使用 `chcp 65001`）并调起独立系统终端窗口执行（`-NoExit` / `/k` 保留输出不闪退）。
+   - 自动将命令写入临时脚本（PowerShell 使用 UTF-8 BOM，CMD 使用 `chcp 65001`）并通过 `Start-Process` 调起独立系统终端窗口执行（`-NoExit` / `/k` 保留输出不闪退）。
 
 ## 环境要求
 
@@ -55,8 +55,9 @@ node patch.mjs --dry-run
 node patch.mjs --restore
 ```
 
-## 注意事项
+## 注意事项与官方更新说明
 
-- 首次运行 `--apply` 时会自动在同一目录下生成备份文件 `app.asar.pre-path-opener.bak`；
-- 补丁采用增量标记注入，可与常见 `app.asar` 汉化补丁共存；
-- 当 Antigravity 客户端版本升级或重打汉化后，再次退出客户端并运行一次 `apply.bat` 即可重新生效。
+- **修改原理**：本工具并非官方插件，而是直接对本地客户端 `resources\app.asar` 中的 `dist/ipcHandlers.js` 与 `dist/preload.js` 进行增量注入；
+- **不会导致官方更新失效**：本工具不会改动官方更新器逻辑，Antigravity 的自动更新（`electron-updater`）在升级时会校验并覆盖安装新版 `app.asar`；若极端情况下遇到更新异常，可先运行 `restore.bat` 一键还原再更新；
+- **更新后重打补丁**：每次 Antigravity 客户端版本升级或重打汉化后，旧补丁会被新版 `app.asar` 覆盖失效，重新运行一次 `apply.bat` 即可恢复生效（若新版客户端内部代码变动导致锚点不匹配，脚本会直接报错中止，不会损坏新版客户端）；
+- **自动备份与共存**：首次运行 `--apply` 时会自动在同一目录下生成备份文件 `app.asar.pre-path-opener.bak`（随时可通过 `restore.bat` 还原），且补丁采用增量标记注入，可与常见 `app.asar` 汉化补丁共存。
