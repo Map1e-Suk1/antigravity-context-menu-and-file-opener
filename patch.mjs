@@ -356,13 +356,28 @@ function buildPreloadRendererInjection() {
     const m = cls.match(/language-([a-z0-9_-]+)/);
     if (m) lang = m[1];
 
-    // 尝试从代码块外层头部标签读取语言名（如 Antigravity 渲染的 powershell 标题）
-    if (!lang && preEl.parentElement) {
-      const headerTextEl = preEl.parentElement.querySelector('span, div');
-      const headerTxt = headerTextEl ? (headerTextEl.textContent || '').trim().toLowerCase() : '';
-      if (/^(powershell|pwsh|ps1|cmd|bat|dos|bash|sh|shell|zsh|console|terminal)$/.test(headerTxt)) {
-        lang = headerTxt;
+    // 向上最多查找 3 层容器，匹配头部栏中的语言标记（避免仅取第一个 div 漏掉或混入按钮文字）
+    if (!lang) {
+      let cur = preEl.parentElement;
+      for (let depth = 0; depth < 3 && cur; depth++, cur = cur.parentElement) {
+        const candidates = cur.querySelectorAll('span, div, p, code');
+        for (const el of candidates) {
+          if (el === preEl || preEl.contains(el)) continue;
+          const t = (el.textContent || '').trim().toLowerCase();
+          if (!t || t.length > 40) continue;
+          const lm = t.match(/^(powershell|pwsh|ps1|cmd|bat|dos|bash|sh|shell|zsh|console|terminal)\b/);
+          if (lm) {
+            lang = lm[1];
+            break;
+          }
+        }
+        if (lang) break;
       }
+    }
+
+    // 内容特征兜底（针对未标语言或特殊渲染的终端命令块）
+    if (!lang && /^(?:Write-Host|Get-|Set-|New-|Remove-|Invoke-|Start-Process|echo\s+|cd\s+|dir\b|cls\b|ver\b|taskkill\b|schtasks\b|winget\b|git\s+|npm\s+|npx\s+|node\s+|python\s+|pip\s+|gemini-bridge\b)/im.test(code)) {
+      lang = /(?:^|\s)(?:echo\s+|ver\b|dir\b|taskkill\s+\/|cmd\.exe)/im.test(code) && !/Write-Host|\$[A-Za-z_]+/.test(code) ? 'cmd' : 'powershell';
     }
     return { preEl, code, lang };
   }
@@ -377,11 +392,16 @@ function buildPreloadRendererInjection() {
     if (!info || !isTerminalLang(info.lang)) return;
     preEl.dataset.agyTermAttached = '1';
 
-    const host = preEl.parentElement && getComputedStyle(preEl.parentElement).position !== 'static'
-      ? preEl.parentElement
-      : preEl;
-    if (host === preEl && getComputedStyle(preEl).position === 'static') {
-      preEl.style.position = 'relative';
+    let host = preEl;
+    let cur = preEl.parentElement;
+    for (let depth = 0; depth < 2 && cur; depth++, cur = cur.parentElement) {
+      if (cur.querySelector('button')) {
+        host = cur;
+        break;
+      }
+    }
+    if (getComputedStyle(host).position === 'static') {
+      host.style.position = 'relative';
     }
     host.classList.add('agy-term-host');
 
