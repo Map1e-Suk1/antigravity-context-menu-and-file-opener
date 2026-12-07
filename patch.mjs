@@ -747,7 +747,13 @@ function main() {
   try {
     const out = execSync('tasklist /FI "IMAGENAME eq Antigravity.exe" /NH', { encoding: 'utf8' });
     if (/Antigravity\.exe/i.test(out)) {
-      throw new Error('检测到 Antigravity.exe 正在运行，请先完全退出 Antigravity 后再执行补丁！');
+      if (args.has('--kill')) {
+        console.log('检测到 Antigravity.exe 仍在运行，正在自动结束进程...');
+        execSync('taskkill /F /IM Antigravity.exe', { stdio: 'ignore' });
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+      } else {
+        throw new Error('检测到 Antigravity.exe 正在运行，请先完全退出 Antigravity 后再执行补丁（或附加 --kill 参数自动结束）！');
+      }
     }
   } catch (err) {
     if (err.message.includes('检测到 Antigravity.exe')) throw err;
