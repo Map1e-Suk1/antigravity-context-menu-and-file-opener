@@ -6,6 +6,28 @@
 
 为 **Google Antigravity** 桌面端（Windows）深度优化日常交互体验：**几乎 1:1 复刻 DSH 风格的圆角卡片右键菜单**（浅色/深色主题自适应、线性图标与本机默认软件图标），补齐文件/路径一键打开、另存为、网址右键及命令行代码块终端执行能力，并支持与现有汉化补丁共存的零依赖增量 `app.asar` 注入。
 
+## 效果展示
+
+### 1. DSH 风格圆角右键菜单（文件芯片 / 行内路径 / 网址链接）
+
+| 原生文件芯片右键（含真实软件图标） | 网址链接右键 |
+| :---: | :---: |
+| ![文件芯片右键菜单](assets/context-menu-file-chip.png) | ![网址链接右键菜单](assets/context-menu-url.png) |
+
+| 行内文件路径右键 | 行内文件夹路径右键 |
+| :---: | :---: |
+| ![行内文件路径右键菜单](assets/context-menu-inline-file.png) | ![行内文件夹路径右键菜单](assets/context-menu-inline-folder.png) |
+
+### 2. 代码块头部内嵌「▶ 运行」「管理员」快捷按钮
+
+**PowerShell 代码块：**
+
+![PowerShell 代码块运行按钮](assets/codeblock-powershell.png)
+
+**CMD 代码块：**
+
+![CMD 代码块运行按钮](assets/codeblock-cmd.png)
+
 ## 核心亮点与功能特性
 
 1. **1:1 复刻 DSH 风格的圆角卡片右键菜单**
