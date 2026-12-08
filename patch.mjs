@@ -347,15 +347,18 @@ function buildIpcInjection() {
         const stamp = Date.now() + '-' + Math.random().toString(36).slice(2, 7);
         try {
             if (process.platform === 'win32') {
+                const sysRoot = process.env.SystemRoot || 'C:\\\\Windows';
+                const cmdExe = __agyPath.join(sysRoot, 'System32', 'cmd.exe');
+                const psExe = __agyPath.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
                 if (isCmd) {
                     const tmpFile = __agyPath.join(__agyOs.tmpdir(), 'agy-run-' + stamp + '.cmd');
                     const cmdBody = '@echo off\\r\\nchcp 65001 >nul\\r\\n' + code + '\\r\\n';
                     __agyFs.writeFileSync(tmpFile, cmdBody, 'utf8');
-                    const psCmd = admin
-                        ? "Start-Process cmd.exe -Verb RunAs -ArgumentList '/k', ([char]34 + $env:AGY_RUN_FILE + [char]34)"
-                        : "Start-Process cmd.exe -ArgumentList '/k', ([char]34 + $env:AGY_RUN_FILE + [char]34)";
-                    __agyCp.spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
-                        detached: true,
+                    const verbPart = admin ? ' -Verb RunAs' : '';
+                    const psScript = "Start-Process -FilePath '" + cmdExe.replace(/'/g, "''") + "'" + verbPart + " -WindowStyle Normal -ArgumentList @('/k', ([char]34 + $env:AGY_RUN_FILE + [char]34))";
+                    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+                    __agyCp.spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+                        detached: false,
                         stdio: 'ignore',
                         windowsHide: true,
                         env: Object.assign({}, process.env, { AGY_RUN_FILE: tmpFile }),
@@ -366,11 +369,11 @@ function buildIpcInjection() {
                     // PowerShell 5.1 需要 UTF-8 BOM 才能正确识别脚本里的中文
                     const psBody = '\\uFEFF' + code + '\\r\\n';
                     __agyFs.writeFileSync(tmpFile, psBody, 'utf8');
-                    const psCmd = admin
-                        ? "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit','-ExecutionPolicy','Bypass','-File', ([char]34 + $env:AGY_RUN_FILE + [char]34)"
-                        : "Start-Process powershell.exe -ArgumentList '-NoExit','-ExecutionPolicy','Bypass','-File', ([char]34 + $env:AGY_RUN_FILE + [char]34)";
-                    __agyCp.spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
-                        detached: true,
+                    const verbPart = admin ? ' -Verb RunAs' : '';
+                    const psScript = "Start-Process -FilePath '" + psExe.replace(/'/g, "''") + "'" + verbPart + " -WindowStyle Normal -ArgumentList @('-NoExit', '-ExecutionPolicy', 'Bypass', '-File', ([char]34 + $env:AGY_RUN_FILE + [char]34))";
+                    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+                    __agyCp.spawn(psExe, ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+                        detached: false,
                         stdio: 'ignore',
                         windowsHide: true,
                         env: Object.assign({}, process.env, { AGY_RUN_FILE: tmpFile }),
